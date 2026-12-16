@@ -108,7 +108,7 @@
 </header>
 <div id="progressWrap"><div id="progressFill"></div></div>
 <div id="arena">
-  <div class="hint">Toca las burbujas: 🍬 dulce +10 · 🍎 fruta +5 · ⚫ carbón -5 · 💣 explosivo -15. El interior se revela al tocar.</div>
+  <div class="hint">Toca las burbujas: 🍬 dulce +10 · 🍎 fruta +5 · ⚫ carbón -5 · 💣 explosivo -15. Si una burbuja escapa tras 5 s, -5. El interior se revela al tocar.</div>
   <div class="overlay" id="overlay">
     <h2 id="ovTitle"></h2>
     <p id="ovMsg"></p>
@@ -124,6 +124,8 @@
   var ovMsg = document.getElementById('ovMsg');
   var ovBtn = document.getElementById('ovBtn');
   var btnReset = document.getElementById('btnReset');
+  var progressFill = document.getElementById('progressFill');
+  var progressWrap = document.getElementById('progressWrap');
 
   var PAC_COLORS = ['#FFFF00','#FFB852','#FF0000','#00FFFF','#FFB8FF','#FFFFFF'];
 
@@ -145,6 +147,7 @@
   var bubbles = [];
   var spawnTimer = null;
   var moveTimer = null;
+  var gameSession = 0;
 
   function randomItem() { return ITEMS[Math.floor(Math.random()*ITEMS.length)]; }
 
@@ -167,6 +170,10 @@
     b._vx = (Math.random()*2-1)*0.9;
     b._vy = (Math.random()*2-1)*0.9;
     b._popped = false;
+    b._born = Date.now();
+    b._falling = false;
+    b._gone = false;
+    b._session = gameSession;
     var handler = function(e){ e.preventDefault(); popBubble(b); };
     b.addEventListener('pointerdown', handler, {passive:false});
     b.addEventListener('click', handler);
@@ -228,7 +235,7 @@
     el.style.transition = 'left 0.6s cubic-bezier(0.2,0.8,0.4,1), top 0.6s cubic-bezier(0.2,0.8,0.4,1), transform 0.6s ease, opacity 0.6s ease';
     el.style.transform = 'translate(-50%,-50%) scale(1)';
     document.body.appendChild(el);
-    var target = document.getElementById('progressWrap').getBoundingClientRect();
+    var target = progressWrap.getBoundingClientRect();
     var pct = Math.max(0, Math.min(1, (newScore||0)/1000));
     var targetX = target.left + target.width * pct;
     var targetY = target.top + target.height/2;
@@ -250,44 +257,81 @@
   }
   function popBubble(b) {
     if (!running || b._popped) return;
+    if (b._session !== gameSession) return;
     b._popped = true;
     b.classList.add('revealed');
     var item = b._item;
     if (item.value === -15) { try{ boomSound(); }catch(e){} shakeGame(); }
     else if (item.cls === 'good') { try{ bellSound(); }catch(e){} flyToBar(b, item.emoji, score + item.value); }
+    var sess = gameSession;
     setTimeout(function(){
+      if (sess !== gameSession) return;
+      if (!b.parentNode) { bubbles = bubbles.filter(function(x){ return x!==b; }); return; }
       b.classList.add('pop');
       score += item.value;
       scoreEl.textContent = score;
-      var fill = document.getElementById('progressFill');
+      var fill = progressFill;
       fill.style.width = Math.max(0, Math.min(100, (score/1000)*100)) + '%';
       fill.classList.remove('flash','blur');
       void fill.offsetWidth;
       if (item.value > 0) fill.classList.add('flash'); else fill.classList.add('blur');
       setTimeout(function(){ fill.classList.remove('flash','blur'); }, 650);
-      setTimeout(function(){ if (b.parentNode) b.parentNode.removeChild(b); }, 320);
+      setTimeout(function(){ if (b.parentNode) b.parentNode.removeChild(b); b._item=null; b._vx=0; b._vy=0; }, 320);
       bubbles = bubbles.filter(function(x){ return x!==b; });
-      if (score >= 1000) { win(); }
-      else if (score <= 0) { lose(); }
+      if (running && score >= 1000) { win(); }
+      else if (running && score <= 0) { lose(); }
     }, 180);
   }
 
+  function expireBubble(b){
+    if (b._gone || b._popped) return;
+    if (b._session !== gameSession) return;
+    b._gone = true; b._popped = true;
+    score -= 5;
+    scoreEl.textContent = score;
+    var fill = progressFill;
+    fill.style.width = Math.max(0, Math.min(100, (score/1000)*100)) + '%';
+    fill.classList.remove('flash','blur'); void fill.offsetWidth; fill.classList.add('blur');
+    setTimeout(function(){ fill.classList.remove('blur'); }, 650);
+    if (b.parentNode) { b.parentNode.removeChild(b); }
+    b._item = null; b._vx = 0; b._vy = 0;
+    bubbles = bubbles.filter(function(x){ return x!==b; });
+    if (running && score <= 0) { lose(); }
+  }
   function moveBubbles() {
     if (!running) return;
     var W = arena.clientWidth, H = arena.clientHeight;
+    var now = Date.now();
+    var toExpire = [];
     for (var i=0;i<bubbles.length;i++){
       var b = bubbles[i];
       if (b._popped) continue;
-      var x = parseFloat(b.style.left)+b._vx;
-      var y = parseFloat(b.style.top)+b._vy;
+      if (b._session !== gameSession) continue;
       var sz = parseFloat(b.style.width);
-      if (x < 0 || x > W-sz) b._vx *= -1;
-      if (y < 20 || y > H-sz-20) b._vy *= -1;
-      x = Math.max(0, Math.min(W-sz, x));
-      y = Math.max(20, Math.min(H-sz-20, y));
-      b.style.left = x+'px';
-      b.style.top = y+'px';
+      var age = now - (b._born || now);
+      if (age < 5000) {
+        var x = parseFloat(b.style.left)+b._vx;
+        var y = parseFloat(b.style.top)+b._vy;
+        if (x < 0 || x > W-sz) b._vx *= -1;
+        if (y < 20 || y > H-sz-20) b._vy *= -1;
+        x = Math.max(0, Math.min(W-sz, x));
+        y = Math.max(20, Math.min(H-sz-20, y));
+        b.style.left = x+'px';
+        b.style.top = y+'px';
+      } else {
+        if (!b._falling){ b._falling = true; b._vy = Math.max(0.75, b._vy); }
+        b._vy += 0.175;
+        if (b._vy > 4.5) b._vy = 4.5;
+        b._vx *= 0.98;
+        var x2 = parseFloat(b.style.left) + b._vx*0.2;
+        var y2 = parseFloat(b.style.top) + b._vy;
+        x2 = Math.max(0, Math.min(W-sz, x2));
+        b.style.left = x2+'px';
+        b.style.top = y2+'px';
+        if (y2 > H + sz) { toExpire.push(b); }
+      }
     }
+    for (var e=0; e<toExpire.length; e++) { expireBubble(toExpire[e]); }
   }
 
   function win() {
@@ -336,8 +380,7 @@
     running = true;
     score = 0;
     scoreEl.textContent = '0';
-    var fill2 = document.getElementById('progressFill');
-    if (fill2){ fill2.style.width = '0%'; fill2.classList.remove('flash','blur'); }
+    if (progressFill){ progressFill.style.width = '0%'; progressFill.classList.remove('flash','blur'); }
     overlay.classList.remove('show','win','lose');
     bubbles.forEach(function(b){ if(b.parentNode) b.parentNode.removeChild(b); });
     bubbles = [];
@@ -346,6 +389,7 @@
   }
 
   function start() {
+    gameSession++;
     spawnTimer = setInterval(spawnBubble, 1100);
     moveTimer = setInterval(moveBubbles, 30);
     for (var i=0;i<5;i++) setTimeout(spawnBubble, i*200);
